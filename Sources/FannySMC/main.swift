@@ -110,9 +110,22 @@ private func decodeInt(_ type: String, _ b: [UInt8]) -> Int? {
     case "ui16":
         guard b.count >= 2 else { return nil }
         return Int((UInt16(b[0]) << 8) | UInt16(b[1]))
+    case "ui32":
+        guard b.count >= 4 else { return nil }
+        return Int((UInt32(b[0]) << 24) | (UInt32(b[1]) << 16) | (UInt32(b[2]) << 8) | UInt32(b[3]))
     default:
         return nil
     }
+}
+
+private func getKeyAtIndex(_ conn: io_connect_t, index: UInt32) -> String? {
+    var input = [UInt8](repeating: 0, count: 80)
+    var output = [UInt8](repeating: 0, count: 80)
+    input[42] = 8 // kSMCGetKeyFromIndex
+    writeUInt32(&input, offset: 44, value: index)
+    let kr = callSMC(conn, input: input, output: &output)
+    guard kr == kIOReturnSuccess, output[40] == 0 else { return nil }
+    return typeString(readUInt32(output, offset: 0))
 }
 
 private func writeUInt8(_ conn: io_connect_t, key: String, value: UInt8) -> (kern_return_t, UInt8) {
@@ -242,21 +255,25 @@ if args[1] == "status" {
             "max": Int(mx.rounded())
         ])
     }
-    let sensorKeys = [
-        "TB0T", "TB1T", "TB2T",
-        "TC0P", "TC0D", "TC0E", "TC0F",
-        "Tp01", "Tp02", "Tp03", "Tp04", "Tp05", "Tp06", "Tp07", "Tp08", "Tp09",
-        "Tp0A", "Tp0B", "Tp0C", "Tp0D", "Tp0E", "Tp0F", "Tp0H", "Tp0L",
-        "Tp0P", "Tp0T", "Tp0X", "Tp0b", "Tp0d", "Tp0f", "Tp0h", "Tp0j", "Tp0l", "Tp0n", "Tp0p",
-        "Te05", "Te09", "Te0D", "Te0H", "Te0L", "Te0P", "Te0S", "Te0T",
-        "TG0P", "TG0D",
-        "Tg04", "Tg05", "Tg08", "Tg09", "Tg0D", "Tg0H", "Tg0L", "Tg0P",
-        "Tg0f", "Tg0j", "Tg0n", "Tg0r", "Tg0v", "Tg0z",
-        "PM0P", "TP0P", "TA0P", "Ts0P", "Ts1P",
-        "TH0A", "TH0B", "TH0P", "TH0O"
-    ]
+    var keysToRead: [String] = []
+    if let (kt, kb) = readKey(conn, key: "#KEY"), let total = decodeInt(kt, kb), total > 0, total <= 10000 {
+        for idx in 0..<UInt32(total) {
+            if let k = getKeyAtIndex(conn, index: idx), k.hasPrefix("T") || k == "PM0P" {
+                keysToRead.append(k)
+            }
+        }
+    }
+    if keysToRead.isEmpty {
+        keysToRead = [
+            "TB0T", "TB1T", "TB2T", "TC0P", "TC0D", "TC0E", "TC0F",
+            "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0H", "Tp0L",
+            "Tp0P", "Tp0T", "Tp0X", "Tp0b", "Tp0f", "Tp0j",
+            "TG0P", "TG0D", "Tg0f", "Tg0j", "Tg0n", "Tg0r",
+            "PM0P", "TP0P", "TA0P", "Ts0P", "Ts1P", "TH0A", "TH0B", "TH0P", "TH0O"
+        ]
+    }
     var temps: [String: Double] = [:]
-    for key in sensorKeys {
+    for key in keysToRead {
         if let (t, b) = readKey(conn, key: key), let v = decodeFloat(t, b), v > 5.0, v < 125.0 {
             temps[key] = v
         }
@@ -268,12 +285,74 @@ if args[1] == "status" {
     exit(0)
 }
 
+private func restoreAllFansToAuto(_ conn: io_connect_t) {
+    let count: Int
+    if let (t, b) = readKey(conn, key: "FNum"), let c = decodeInt(t, b), c > 0, c <= 6 {
+        count = c
+    } else {
+        count = 2
+    }
+    for i in 0..<count {
+        if let modeKey = resolveModeKey(conn, fanIndex: i) {
+            _ = writeUInt8(conn, key: modeKey, value: 0)
+        } else if let (t, b) = readKey(conn, key: "FS! "), let mask = decodeInt(t, b) {
+            _ = writeUInt16(conn, key: "FS! ", value: UInt16(mask) & ~UInt16(1 << i))
+        }
+    }
+    _ = writeUInt8(conn, key: "Ftst", value: 0)
+}
+
+private func watchdogPidPath(for parentPid: Int32) -> String {
+    "/tmp/fanny-watchdog-\(parentPid).pid"
+}
+
+private func ensureWatchdogRunning(parentPid: Int32) {
+    guard parentPid > 1 else { return }
+    let pidPath = watchdogPidPath(for: parentPid)
+    if let content = try? String(contentsOfFile: pidPath, encoding: .utf8),
+       let existingPid = Int32(content.trimmingCharacters(in: .whitespacesAndNewlines)),
+       existingPid > 1,
+       kill(existingPid, 0) == 0 {
+        return
+    }
+    guard let selfPath = CommandLine.arguments.first else { return }
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: selfPath)
+    proc.arguments = ["watch", "\(parentPid)"]
+    proc.standardInput = FileHandle.nullDevice
+    proc.standardOutput = FileHandle.nullDevice
+    proc.standardError = FileHandle.nullDevice
+    try? proc.run()
+}
+
+if args[1] == "watch" {
+    guard args.count >= 3, let parentPid = Int32(args[2]), parentPid > 1 else { exit(2) }
+    setsid()
+    let pidPath = watchdogPidPath(for: parentPid)
+    try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
+
+    while true {
+        sleep(2)
+        if !FileManager.default.fileExists(atPath: pidPath) {
+            break
+        }
+        if kill(parentPid, 0) != 0 && errno == ESRCH {
+            restoreAllFansToAuto(conn)
+            try? FileManager.default.removeItem(atPath: pidPath)
+            break
+        }
+    }
+    exit(0)
+}
+
 guard args.count >= 4, args[1] == "set", let fanIndex = Int(args[2]), fanIndex >= 0, fanIndex <= 5 else {
-    fputs("Usage: fanny-smc set <fanIndex> <manual|auto> [rpm_or_allAuto]\n", stderr)
+    fputs("Usage: fanny-smc set <fanIndex> <manual|auto> [rpm_or_allAuto] [parentPid]\n", stderr)
     exit(2)
 }
 
 let mode = args[3]
+let parentPid: Int32 = (args.count >= 6 ? Int32(args[5]) : nil) ?? 0
+
 if mode == "manual" {
     guard args.count >= 5, let rpm = Float(args[4]) else {
         fputs("Missing target RPM\n", stderr)
@@ -289,6 +368,9 @@ if mode == "manual" {
         fputs("Failed to write F\(fanIndex)Tg: kr=\(tgKr) res=\(tgRes)\n", stderr)
         exit(1)
     }
+    if parentPid > 1 {
+        ensureWatchdogRunning(parentPid: parentPid)
+    }
 } else if mode == "auto" {
     let allAuto = (args.count >= 5 && args[4] == "1")
     if let modeKey = resolveModeKey(conn, fanIndex: fanIndex) {
@@ -298,6 +380,9 @@ if mode == "manual" {
     }
     if allAuto {
         _ = writeUInt8(conn, key: "Ftst", value: 0)
+        if parentPid > 1 {
+            try? FileManager.default.removeItem(atPath: watchdogPidPath(for: parentPid))
+        }
     }
 } else {
     fputs("Unknown mode: \(mode)\n", stderr)

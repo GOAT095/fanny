@@ -3,6 +3,20 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var onWillTerminate: (() -> Void)?
+    private var signalSources: [DispatchSourceSignal] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { [weak self] in
+                self?.onWillTerminate?()
+                NSApplication.shared.terminate(nil)
+            }
+            src.resume()
+            signalSources.append(src)
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false

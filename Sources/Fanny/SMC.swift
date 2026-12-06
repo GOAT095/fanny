@@ -251,10 +251,13 @@ final class SMCController: ObservableObject {
         ("TH0O", "Optical / Secondary Drive", .ssd)
     ]
 
+    private var discoveredSensorDefs: [(key: String, name: String, category: SensorCategory)] = []
+
     init() {
         loadPreferences()
         openSMC()
         discoverFans()
+        discoverTemperatureSensors()
         startPolling()
     }
 
@@ -368,6 +371,41 @@ final class SMCController: ObservableObject {
         }
     }
 
+    private func sensorDefinition(forKey key: String) -> (key: String, name: String, category: SensorCategory) {
+        if let known = sensorDefinitions.first(where: { $0.key == key }) {
+            return known
+        }
+        if key.hasPrefix("Tp") { return (key, "CPU Core (\(key))", .cpu) }
+        if key.hasPrefix("Te") { return (key, "CPU Efficiency (\(key))", .cpu) }
+        if key.hasPrefix("TC") || key.hasPrefix("Tc") { return (key, "CPU (\(key))", .cpu) }
+        if key.hasPrefix("Tg") || key.hasPrefix("TG") { return (key, "GPU Cluster (\(key))", .gpu) }
+        if key.hasPrefix("TB") { return (key, "Battery (\(key))", .battery) }
+        if key.hasPrefix("TH") { return (key, "Drive / SSD (\(key))", .ssd) }
+        if key.hasPrefix("Ts") { return (key, "Enclosure (\(key))", .trackpad) }
+        if key.hasPrefix("TA") { return (key, "Ambient (\(key))", .ambient) }
+        if key.hasPrefix("TP") || key.hasPrefix("PM") { return (key, "Power (\(key))", .power) }
+        return (key, "Thermal (\(key))", .cpu)
+    }
+
+    private func discoverTemperatureSensors() {
+        guard connection != 0 else {
+            discoveredSensorDefs = sensorDefinitions
+            return
+        }
+        var found: [(key: String, name: String, category: SensorCategory)] = []
+        var seen = Set<String>()
+        if let keyCountVal = readKey("#KEY"), let total = decodeInt(keyCountVal), total > 0, total <= 10000 {
+            for idx in 0..<UInt32(total) {
+                guard let key = getKeyAtIndex(idx), (key.hasPrefix("T") || key == "PM0P"), !seen.contains(key) else { continue }
+                if let val = readKey(key), let temp = decodeFloat(val), temp > 5.0, temp < 125.0 {
+                    seen.insert(key)
+                    found.append(sensorDefinition(forKey: key))
+                }
+            }
+        }
+        discoveredSensorDefs = found.isEmpty ? sensorDefinitions : found
+    }
+
     func refresh() {
         refreshTickCount += 1
         var updatedFans = fans
@@ -385,7 +423,8 @@ final class SMCController: ObservableObject {
                     updatedFans[i].maxRPM = Int(maxRpm.rounded())
                 }
             }
-            for def in sensorDefinitions {
+            let defsToRead = discoveredSensorDefs.isEmpty ? sensorDefinitions : discoveredSensorDefs
+            for def in defsToRead {
                 if let val = readKey(def.key), let temp = decodeFloat(val), temp > 5.0, temp < 125.0 {
                     liveSensors.append(TempSensor(id: def.key, name: def.name, celsius: temp, category: def.category))
                 }
@@ -472,8 +511,9 @@ final class SMCController: ObservableObject {
                 }
             }
             if let temps = json["temps"] as? [String: Double] {
-                for def in sensorDefinitions {
-                    if let v = temps[def.key] {
+                for key in temps.keys.sorted() {
+                    if let v = temps[key] {
+                        let def = sensorDefinition(forKey: key)
                         liveSensors.append(TempSensor(id: def.key, name: def.name, celsius: v, category: def.category))
                     }
                 }
@@ -677,9 +717,10 @@ final class SMCController: ObservableObject {
                     _ = writeKey("FS! ", uint16Value: UInt16(currentMask & ~(1 << i)))
                 }
             } else if FileManager.default.isExecutableFile(atPath: Self.helperURL.path) {
+                let pid = "\(ProcessInfo.processInfo.processIdentifier)"
                 let process = Process()
                 process.executableURL = Self.helperURL
-                process.arguments = ["set", "\(i)", "auto", i == fans.count - 1 ? "1" : "0"]
+                process.arguments = ["set", "\(i)", "auto", i == fans.count - 1 ? "1" : "0", pid]
                 try? process.run()
                 process.waitUntilExit()
             }
@@ -747,12 +788,13 @@ final class SMCController: ObservableObject {
                     self.isUnlocking = true
                 }
             }
+            let pid = "\(ProcessInfo.processInfo.processIdentifier)"
             let process = Process()
             process.executableURL = Self.helperURL
             if manual {
-                process.arguments = ["set", "\(fanIndex)", "manual", "\(rpm)"]
+                process.arguments = ["set", "\(fanIndex)", "manual", "\(rpm)", pid]
             } else {
-                process.arguments = ["set", "\(fanIndex)", "auto", allAuto ? "1" : "0"]
+                process.arguments = ["set", "\(fanIndex)", "auto", allAuto ? "1" : "0", pid]
             }
             let errPipe = Pipe()
             process.standardError = errPipe
@@ -825,6 +867,17 @@ final class SMCController: ObservableObject {
                 )
             }
         }
+    }
+
+    private func getKeyAtIndex(_ index: UInt32) -> String? {
+        guard connection != 0 else { return nil }
+        var input = [UInt8](repeating: 0, count: 80)
+        var output = [UInt8](repeating: 0, count: 80)
+        input[42] = 8 // kSMCGetKeyFromIndex
+        writeUInt32(&input, offset: 44, value: index)
+        let kr = callSMC(input: input, output: &output)
+        guard kr == kIOReturnSuccess, output[40] == 0 else { return nil }
+        return typeString(readUInt32(output, offset: 0))
     }
 
     private func getKeyInfo(_ keyCode: UInt32) -> SMCKeyInfo? {
