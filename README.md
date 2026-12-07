@@ -2,10 +2,10 @@
 
 A native macOS Control Center for real-time fan speed control and thermal monitoring on **Apple Silicon (M1–M4)** and **Intel** Macs.
 
-[https://img.shields.io/badge/macOS-14.0%2B-000000?style=flat-square&logo=apple]
-[https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square&logo=swift&logoColor=white]
-[https://img.shields.io/badge/Architecture-Apple%20Silicon%20%26%20Intel-blue?style=flat-square]
-[https://img.shields.io/badge/Driver-IOKit%20AppleSMC-34C759?style=flat-square]
+![macOS](https://img.shields.io/badge/macOS-14.0%2B-000000?style=flat-square&logo=apple)
+![Swift](https://img.shields.io/badge/Swift-5.9-F05138?style=flat-square&logo=swift&logoColor=white)
+![Architecture](https://img.shields.io/badge/Architecture-Apple%20Silicon%20%26%20Intel-blue?style=flat-square)
+![Driver](https://img.shields.io/badge/Driver-IOKit%20AppleSMC-34C759?style=flat-square)
 
 ---
 
@@ -37,7 +37,7 @@ A native macOS Control Center for real-time fan speed control and thermal monito
 ## Quick Start
 
 ```bash
-git clone [https://github.com/goat095/fanny.git](https://github.com/goat095/fanny.git)
+git clone https://github.com/goat095/fanny.git
 cd fanny
 swift build
 swift run Fanny
