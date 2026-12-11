@@ -23,74 +23,137 @@ swiftc -O -target arm64-apple-macosx14.0 -sdk "$SDK_PATH" \
   Sources/Fanny/SMC.swift Sources/Fanny/ControlCenterViews.swift Sources/Fanny/FannyApp.swift \
   -o "$MACOS_DIR/Fanny"
 
-# Generate AppIcon.icns using AppKit + iconutil
-ICONSET_DIR=$(mktemp -d)/AppIcon.iconset
-mkdir -p "$ICONSET_DIR"
-
+# Generate cool turbine AppIcon.icns directly using CoreGraphics + ImageIO
 swift -e '
-import AppKit
+import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 
 let targets: [(String, Int)] = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024)
+    ("icp4", 16),
+    ("icp5", 32),
+    ("icp6", 64),
+    ("ic07", 128),
+    ("ic08", 256),
+    ("ic09", 512),
+    ("ic10", 1024)
 ]
-let outDir = CommandLine.arguments[1]
+let outPath = CommandLine.arguments[1]
+let cs = CGColorSpaceCreateDeviceRGB()
+var chunks = Data()
 
-for (filename, s) in targets {
-    guard let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: s,
-        pixelsHigh: s,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
+for (chunkType, s) in targets {
+    guard let ctx = CGContext(
+        data: nil,
+        width: s,
+        height: s,
+        bitsPerComponent: 8,
         bytesPerRow: 0,
-        bitsPerPixel: 0
+        space: cs,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ) else { continue }
-    rep.size = NSSize(width: s, height: s)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 
     let size = CGFloat(s)
-    let rect = NSRect(x: 0, y: 0, width: size, height: size)
-    let path = NSBezierPath(roundedRect: rect.insetBy(dx: size * 0.06, dy: size * 0.06), xRadius: size * 0.22, yRadius: size * 0.22)
-    let grad = NSGradient(colors: [
-        NSColor(calibratedRed: 0.12, green: 0.45, blue: 0.96, alpha: 1.0),
-        NSColor(calibratedRed: 0.06, green: 0.12, blue: 0.28, alpha: 1.0)
-    ])!
-    grad.draw(in: path, angle: -60)
+    let pad = size * 0.06
+    let rect = CGRect(x: pad, y: pad, width: size - pad * 2, height: size - pad * 2)
+    let corner = size * 0.22
+    let bgPath = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
 
-    if let symbol = NSImage(systemSymbolName: "fan.fill", accessibilityDescription: nil) {
-        let config = NSImage.SymbolConfiguration(pointSize: size * 0.52, weight: .semibold)
-        let configured = symbol.withSymbolConfiguration(config) ?? symbol
-        NSColor.white.set()
-        let symRect = NSRect(
-            x: (size - configured.size.width) / 2,
-            y: (size - configured.size.height) / 2,
-            width: configured.size.width,
-            height: configured.size.height
-        )
-        configured.draw(in: symRect, from: .zero, operation: .sourceOver, fraction: 0.95)
+    // Squircle dark metallic background gradient
+    ctx.saveGState()
+    ctx.addPath(bgPath)
+    ctx.clip()
+    let bgColors = [
+        CGColor(red: 0.08, green: 0.14, blue: 0.28, alpha: 1.0),
+        CGColor(red: 0.03, green: 0.05, blue: 0.10, alpha: 1.0)
+    ] as CFArray
+    if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: size), end: CGPoint(x: size, y: 0), options: [])
     }
-    NSGraphicsContext.restoreGraphicsState()
+    ctx.restoreGState()
 
-    if let png = rep.representation(using: .png, properties: [:]) {
-        try? png.write(to: URL(fileURLWithPath: "\(outDir)/\(filename)"))
+    // Subtle glowing cyan border
+    ctx.saveGState()
+    ctx.addPath(bgPath)
+    ctx.setStrokeColor(CGColor(red: 0.20, green: 0.65, blue: 1.0, alpha: 0.45))
+    ctx.setLineWidth(max(1.0, size * 0.018))
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    let center = CGPoint(x: size / 2, y: size / 2)
+    let outerR = size * 0.34
+
+    // Outer fan shroud ring
+    ctx.saveGState()
+    ctx.setStrokeColor(CGColor(red: 0.25, green: 0.72, blue: 1.0, alpha: 0.28))
+    ctx.setLineWidth(max(1.0, size * 0.035))
+    ctx.addArc(center: center, radius: outerR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    // 7 curved turbine blades
+    let bladeCount = 7
+    for i in 0..<bladeCount {
+        let angle = CGFloat(i) * (2.0 * .pi / CGFloat(bladeCount))
+        ctx.saveGState()
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: angle)
+
+        let blade = CGMutablePath()
+        let r0 = size * 0.08
+        let r1 = size * 0.31
+        blade.move(to: CGPoint(x: r0, y: -size * 0.02))
+        blade.addQuadCurve(to: CGPoint(x: r1, y: size * 0.07), control: CGPoint(x: size * 0.20, y: -size * 0.09))
+        blade.addQuadCurve(to: CGPoint(x: r0, y: size * 0.045), control: CGPoint(x: size * 0.22, y: size * 0.14))
+        blade.closeSubpath()
+
+        ctx.addPath(blade)
+        ctx.clip()
+        let bladeColors = [
+            CGColor(red: 0.35, green: 0.85, blue: 1.0, alpha: 0.96),
+            CGColor(red: 0.08, green: 0.42, blue: 0.95, alpha: 0.96)
+        ] as CFArray
+        if let bGrad = CGGradient(colorsSpace: cs, colors: bladeColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(bGrad, start: CGPoint(x: r0, y: 0), end: CGPoint(x: r1, y: size * 0.08), options: [])
+        }
+        ctx.restoreGState()
+    }
+
+    // Center metallic hub
+    let hubR = size * 0.105
+    let hubRect = CGRect(x: center.x - hubR, y: center.y - hubR, width: hubR * 2, height: hubR * 2)
+    ctx.saveGState()
+    ctx.addEllipse(in: hubRect)
+    ctx.clip()
+    let hubColors = [
+        CGColor(red: 0.95, green: 0.98, blue: 1.0, alpha: 1.0),
+        CGColor(red: 0.55, green: 0.68, blue: 0.85, alpha: 1.0)
+    ] as CFArray
+    if let hGrad = CGGradient(colorsSpace: cs, colors: hubColors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(hGrad, start: CGPoint(x: center.x - hubR, y: center.y + hubR), end: CGPoint(x: center.x + hubR, y: center.y - hubR), options: [])
+    }
+    ctx.restoreGState()
+
+    let pngData = NSMutableData()
+    if let cgImage = ctx.makeImage(),
+       let dest = CGImageDestinationCreateWithData(pngData, UTType.png.identifier as CFString, 1, nil) {
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        if CGImageDestinationFinalize(dest) {
+            chunks.append(contentsOf: chunkType.utf8)
+            var chunkLen = UInt32(8 + pngData.length).bigEndian
+            chunks.append(Data(bytes: &chunkLen, count: 4))
+            chunks.append(pngData as Data)
+        }
     }
 }
-' "$ICONSET_DIR"
 
-iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns" || true
+var icns = Data("icns".utf8)
+var totalLen = UInt32(8 + chunks.count).bigEndian
+icns.append(Data(bytes: &totalLen, count: 4))
+icns.append(chunks)
+try icns.write(to: URL(fileURLWithPath: outPath))
+' "$RESOURCES_DIR/AppIcon.icns"
 
 # Write Info.plist
 cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
@@ -120,6 +183,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LSMultipleInstancesProhibited</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

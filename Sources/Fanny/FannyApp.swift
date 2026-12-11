@@ -6,6 +6,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != currentPID }
+            if let existing = others.first {
+                existing.activate(options: [.activateAllWindows])
+                NSApplication.shared.terminate(nil)
+                return
+            }
+        }
+
         for sig in [SIGINT, SIGTERM, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -34,7 +45,7 @@ struct FannyApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        WindowGroup("Fanny Control Center (\(smc.modelIdentifier))", id: "main") {
+        Window("Fanny Control Center (\(smc.modelIdentifier))", id: "main") {
             ContentView(smc: smc)
                 .preferredColorScheme(.dark)
                 .onAppear {
